@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TrustLayer · trust for V2V messages and fleet learning</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <span class="logo" aria-hidden="true"></span>
+    <div>
+      <div class="name">TrustLayer</div>
+      <div class="tag">A signature proves <b>who</b> sent a message. TrustLayer checks whether it is <b>true</b>.</div>
+    </div>
+  </div>
+  <nav class="tabs" role="tablist">
+    <button data-tab="v2v" class="on" role="tab">V2V road</button>
+    <button data-tab="fleet" role="tab">Fleet learning</button>
+    <button data-tab="results" role="tab">Results</button>
+  </nav>
+  <button id="guide-btn" class="guide-btn" title="Step-by-step demo with talk track (G)">Guided demo</button>
+  <div class="conn" id="conn">connecting…</div>
+</header>
+
+<main>
+  <!-- ============================== V2V ============================== -->
+  <section id="tab-v2v" class="tab on">
+    <div class="v2v-grid">
+      <div class="col">
+        <div class="card road-card">
+          <div id="banner" class="banner hidden"></div>
+          <canvas id="road" aria-label="Six vehicles on a 1 km ring road"></canvas>
+        </div>
+        <div class="tiles" id="tiles"></div>
+        <div class="card">
+          <h3>Last signed beacon from Car 1 <span class="muted" id="frame-len"></span></h3>
+          <div id="hex" class="hex"></div>
+          <div id="hex-legend" class="hex-legend"></div>
+        </div>
+      </div>
+
+      <div class="col">
+        <div class="card">
+          <h3>Defences</h3>
+          <div class="presets">
+            <button data-preset="none">No security</button>
+            <button data-preset="baseline">Signatures only</button>
+            <button data-preset="trustlayer" class="accent">TrustLayer</button>
+          </div>
+          <div id="layers" class="layers"></div>
+        </div>
+
+        <div class="card">
+          <h3>Scenarios</h3>
+          <button class="big" data-attack="real-brake">Real emergency brake · Car 1</button>
+          <div class="group-label">Radio attacks <span class="muted">(real UDP packets on the air)</span></div>
+          <div class="btn-grid">
+            <button data-attack="forge">Forged hard brake</button>
+            <button data-attack="replay" data-needs-capture>Replay recorded brake</button>
+            <button data-attack="gnss-replay" data-needs-capture>GNSS spoof + replay · Car 5</button>
+            <button data-attack="flood">Junk flood during real brake</button>
+          </div>
+          <div class="group-label">Inside-the-car attacks</div>
+          <div class="btn-grid">
+            <button data-attack="can-inject">OBD dongle fakes brake · Car 2</button>
+            <button data-attack="compromise-fake">Hacked module: fake brake · Car 3</button>
+            <button data-attack="compromise-ghost">Hacked module: ghost car · Car 4</button>
+            <button data-attack="false-report">Hacked cars frame Car 2 · false reports</button>
+            <button data-action="reset" class="quiet">Reset road</button>
+          </div>
+          <div class="status" id="status"></div>
+        </div>
+
+        <div class="card log-card">
+          <h3>Live events</h3>
+          <div id="events" class="log"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================== FLEET ============================== -->
+  <section id="tab-fleet" class="tab">
+    <div class="fleet-grid">
+      <div class="card">
+        <div class="row-between">
+          <h3>Fleet learning</h3>
+          <label class="switch big-switch"><input type="checkbox" id="fleet-defended"><span></span> Fleet trust checks</label>
+        </div>
+        <p class="muted small">Each vehicle signs its latent records with its device key and chains them by hash.
+          Uploads are screened before training. New models ship only with a signed manifest, and vehicles refuse
+          tampered or older models.</p>
+        <button class="big" data-fleet="round">Run learning round</button>
+        <div class="group-label">Attacks on collective learning</div>
+        <div class="btn-grid">
+          <button data-fleet-attack="poison">Hacked Car 3 uploads mislabelled data</button>
+          <button data-fleet-attack="delete">Delete a record in transit</button>
+          <button data-fleet-attack="inject">Unregistered device uploads</button>
+          <button data-fleet-attack="tamper-store">Insider edits a stored record</button>
+          <button data-fleet-attack="tamper-model">Push a tampered model</button>
+          <button data-fleet-attack="rollback">Roll back to old model</button>
+          <button data-fleet="audit" class="quiet">Audit stored records</button>
+          <button data-fleet="reset" class="quiet">Reset fleet</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>Pedestrian detection by model version</h3>
+        <div class="chart-wrap">
+          <svg id="chart" role="img" aria-label="Pedestrian detection per model version"></svg>
+          <div id="chart-tip" class="tip hidden"></div>
+        </div>
+        <details class="small"><summary>Table view</summary><table id="chart-table" class="table"></table></details>
+      </div>
+
+      <div class="card">
+        <h3>Vehicles</h3>
+        <table class="table" id="fleet-vehicles"></table>
+      </div>
+
+      <div class="card">
+        <h3>Quarantine <span class="muted" id="q-total"></span></h3>
+        <div id="quarantine" class="list"></div>
+        <h3 class="mt">Rejected <span class="muted" id="r-total"></span></h3>
+        <div id="rejected" class="list"></div>
+      </div>
+
+      <div class="card log-card wide">
+        <h3>Fleet events</h3>
+        <div id="fleet-events" class="log"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================== RESULTS ============================== -->
+  <section id="tab-results" class="tab">
+    <div class="card">
+      <div class="row-between">
+        <h3>Attack results by defence level</h3>
+        <button data-action="clear-results" class="quiet">Clear results</button>
+      </div>
+      <p class="muted small">Run an attack under each defence preset and its outcome lands here. Red means harm
+        reached the road; green means a layer stopped it, and names the layer.</p>
+      <div class="table-scroll"><table class="table matrix" id="matrix"></table></div>
+    </div>
+  </section>
+</main>
+
+<div id="guide" class="guide hidden" role="region" aria-label="Guided demo">
+  <div class="g-text">
+    <div class="g-meta"><span id="g-part"></span> · step <span id="g-count"></span></div>
+    <div class="g-title" id="g-title"></div>
+    <div class="g-say" id="g-say"></div>
+  </div>
+  <div class="g-btns">
+    <button id="g-prev" class="quiet" title="Previous step (←)">◀</button>
+    <button id="g-run" class="big" title="Run this step (R)">Run this step</button>
+    <button id="g-next" class="quiet" title="Next step (→)">▶</button>
+    <button id="g-close" class="quiet" title="Close guide (G)">✕</button>
+  </div>
+</div>
+
+<div id="toast" class="toast hidden"></div>
+<script src="app.js"></script>
+</body>
+</html>

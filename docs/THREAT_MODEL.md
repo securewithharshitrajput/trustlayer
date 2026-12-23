@@ -1,5 +1,10 @@
 # Threat analysis (TARA) for a V2X module and fleet-learning pipeline
 
+> **Newer version:** [TARA.md](TARA.md) is generated from the machine-readable `tara.json`. It rates
+> every threat with the attack-potential method, adds five threats found by the experiments
+> (T21 to T25), and is checked against the code and tests on every build. This file is kept for its
+> regulatory mapping and the detailed list of known limits below.
+
 Written in the style of an ISO/SAE 21434 threat analysis and risk assessment, from public
 information only. The ratings are **indicative, for discussion**. A real TARA needs the
 item definition, architecture and data flows from the engineering team.

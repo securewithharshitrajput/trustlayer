@@ -1,12 +1,14 @@
 # Test report
 
 Tested on 2026-12-20 and 2026-12-21 on an AMD Ryzen 5 5600H laptop, Python 3.14.10, cryptography 51.0.1.
+The research additions of version 0.2 (38 tests in `tests/test_research_options.py`) were added on 2026-12-23.
 
 ## Summary
 
 | What | How | Result |
 |---|---|---|
-| Unit, scenario and abuse tests | `.venv/bin/python -m unittest -v` | **466 pass** (1 slow soak skipped unless `TL_SLOW=1`) in about 2 minutes |
+| Unit, scenario and abuse tests | `.venv/bin/python -m unittest -v` | **504 pass** (1 slow soak skipped unless `TL_SLOW=1`) in about 2 minutes: the original 466 unchanged, plus 38 for the research options |
+| Research options | `tests/test_research_options.py`: every option's effect, the defaults being the demo, the parameter registry, the experiment runner, and `tools/tara.py --check` | Pass; results in `EXPERIMENTS.md` |
 | Every attack, live | Each attack under each defence level, real UDP packets, through the dashboard's own API | Table below |
 | Same result whatever the seed | `tests/test_determinism.py`: 3 presets × 5 scenarios, plus clock independence | Identical verdicts |
 | Fuzzing | `.venv/bin/python tools/fuzz.py`: 30,000 decoder, 30,000 receiver-pipeline, 10,000 authority and 3,000 fleet-upload cases | **0 crashes, 0 junk fleet records or revocations accepted** |

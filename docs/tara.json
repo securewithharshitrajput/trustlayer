@@ -1,0 +1,961 @@
+{
+  "title": "TrustLayer threat analysis and risk assessment (TARA)",
+  "scope": "A V2X module that signs safety messages in a secure element, its receivers, the misbehaviour authority, and a fleet-learning pipeline. Built from public information; ratings are indicative and meant to be edited by the engineering team that owns the real item.",
+  "method": {
+    "impact_levels": [
+      "negligible",
+      "moderate",
+      "major",
+      "severe"
+    ],
+    "impact_categories": {
+      "S": "safety",
+      "F": "financial",
+      "O": "operational",
+      "P": "privacy"
+    },
+    "attack_potential": {
+      "elapsed_time": {
+        "<=1 day": 0,
+        "<=1 week": 1,
+        "<=1 month": 4,
+        "<=6 months": 17,
+        ">6 months": 19
+      },
+      "expertise": {
+        "layman": 0,
+        "proficient": 3,
+        "expert": 6,
+        "multiple experts": 8
+      },
+      "knowledge": {
+        "public": 0,
+        "restricted": 3,
+        "confidential": 7,
+        "strictly confidential": 11
+      },
+      "window": {
+        "unlimited": 0,
+        "easy": 1,
+        "moderate": 4,
+        "difficult": 10
+      },
+      "equipment": {
+        "standard": 0,
+        "specialized": 4,
+        "bespoke": 7,
+        "multiple bespoke": 9
+      }
+    },
+    "feasibility_bands": [
+      [
+        0,
+        9,
+        "high"
+      ],
+      [
+        10,
+        13,
+        "medium"
+      ],
+      [
+        14,
+        19,
+        "low"
+      ],
+      [
+        20,
+        999,
+        "very low"
+      ]
+    ],
+    "no_attacker_feasibility": "high",
+    "risk_matrix": {
+      "severe": {
+        "very low": 2,
+        "low": 3,
+        "medium": 4,
+        "high": 5
+      },
+      "major": {
+        "very low": 1,
+        "low": 2,
+        "medium": 3,
+        "high": 4
+      },
+      "moderate": {
+        "very low": 1,
+        "low": 2,
+        "medium": 2,
+        "high": 3
+      },
+      "negligible": {
+        "very low": 1,
+        "low": 1,
+        "medium": 1,
+        "high": 1
+      }
+    },
+    "treat_from_risk": 3,
+    "notes": [
+      "Attack potential factors and values follow the attack-potential approach in ISO/SAE 21434 Annex G (derived from ISO/IEC 18045). Check them against your copy of the standard.",
+      "The risk matrix is an example in the style of ISO/SAE 21434 Annex H. Replace it with your organisation's matrix.",
+      "Threats with no attacker (side effects of the controls) are rated at 'high' feasibility: they happen on their own.",
+      "UN R155 references are to the threat categories of Annex 5 Part A (4.3.1 back-end servers, 4.3.2 communication channels, 4.3.3 update procedures, 4.3.4 unintended human actions, 4.3.5 external connectivity, 4.3.6 data and code, 4.3.7 other vulnerabilities). Category-level only; check the sub-items against the regulation text."
+    ]
+  },
+  "threats": [
+    {
+      "id": "T1",
+      "group": "V2V link and module",
+      "asset": "Hard-brake warning (EEBL)",
+      "property": "authenticity",
+      "stride": "Spoofing",
+      "threat": "An outsider broadcasts a fake hard brake",
+      "damage": "Phantom braking; rear-end collisions behind the braking car",
+      "impact": {
+        "S": "severe"
+      },
+      "attack_path": "Software radio near the road",
+      "attack_potential": {
+        "elapsed_time": "<=1 week",
+        "expertise": "proficient",
+        "knowledge": "public",
+        "window": "easy",
+        "equipment": "specialized"
+      },
+      "controls": [
+        {
+          "name": "ECDSA P-256 signature and CA certificate check",
+          "where": "trustlayer/receiver.py:cached_verify",
+          "status": "default"
+        }
+      ],
+      "tests": [
+        "test_director.TestEveryAttack.test_forge"
+      ],
+      "experiments": [
+        "attack-matrix"
+      ],
+      "r155": "4.3.2",
+      "residual": "None known for outsiders without a key.",
+      "status": "in demo"
+    },
+    {
+      "id": "T2",
+      "group": "V2V link and module",
+      "asset": "Warning freshness",
+      "property": "freshness",
+      "stride": "Spoofing",
+      "threat": "A recorded genuine warning is replayed later",
+      "damage": "Phantom braking at the recorded spot",
+      "impact": {
+        "S": "severe"
+      },
+      "attack_path": "Record and re-transmit",
+      "attack_potential": {
+        "elapsed_time": "<=1 day",
+        "expertise": "proficient",
+        "knowledge": "public",
+        "window": "easy",
+        "equipment": "specialized"
+      },
+      "controls": [
+        {
+          "name": "Generation-time window and duplicate / out-of-order detection",
+          "where": "trustlayer/receiver.py:FRESH_PAST_S",
+          "status": "default"
+        }
+      ],
+      "tests": [
+        "test_director.TestEveryAttack.test_replay",
+        "test_every_check.TestFreshnessAndQueueChecks.test_replay_duplicate_blocked"
+      ],
+      "experiments": [
+        "attack-matrix"
+      ],
+      "r155": "4.3.2",
+      "residual": "Replays inside the 0.5 s window to receivers that missed the original.",
+      "status": "in demo"
+    },
+    {
+      "id": "T3",
+      "group": "V2V link and module",
+      "asset": "Module time (from GNSS)",
+      "property": "integrity",
+      "stride": "Tampering",
+      "threat": "GNSS spoofing shifts the clock, so a replay looks fresh and the victim's own messages look stale",
+      "damage": "Phantom braking for the victim; the victim's real warnings are rejected by others",
+      "impact": {
+        "S": "major",
+        "O": "major"
+      },
+      "attack_path": "GNSS spoofer plus replay",
+      "attack_potential": {
+        "elapsed_time": "<=1 week",
+        "expertise": "proficient",
+        "knowledge": "public",
+        "window": "moderate",
+        "equipment": "specialized"
+      },
+      "controls": [
+        {
+          "name": "GNSS time compared with a holdover clock",
+          "where": "trustlayer/module.py:TIME_JUMP_S",
+          "status": "default"
+        }
+      ],
+      "tests": [
+        "test_director.TestEveryAttack.test_gnss_replay",
+        "test_every_check.TestModuleGuardAndTimeChecks.test_time_gnss_jump_blocked"
+      ],
+      "experiments": [
+        "attack-matrix"
+      ],
+      "r155": "4.3.2",
+      "residual": "Shifts under 1 s pass the holdover check (RED_TEAM.md #14).",
+      "status": "in demo"
+    },
+    {
+      "id": "T4",
+      "group": "V2V link and module",
+      "asset": "Receiver availability",
+      "property": "availability",
+      "stride": "Denial of service",
+      "threat": "A junk flood exhausts signature verification and delays real warnings past 100 ms",
+      "damage": "Late or lost hard-brake warnings",
+      "impact": {
+        "S": "major"
+      },
+      "attack_path": "Radio flood of fake certificates and beacons",
+      "attack_potential": {
+        "elapsed_time": "<=1 day",
+        "expertise": "proficient",
+        "knowledge": "public",
+        "window": "easy",
+        "equipment": "specialized"
+      },
+      "controls": [
+        {
+          "name": "Cheap checks before crypto, per-sender rate limits, hard-brake frames first",
+          "where": "trustlayer/receiver.py:RATE_PER_S",
+          "status": "default"
+        }
+      ],
+      "tests": [
+        "test_director.TestEveryAttack.test_flood",
+        "test_every_check.TestFloodChecks.test_flood_cert_rate_blocked"
+      ],
+      "experiments": [
+        "attack-matrix"
+      ],
+      "r155": "4.3.2",
+      "residual": "RF jamming; colluding enrolled senders abusing hard-brake priority (RED_TEAM.md #8).",
+      "status": "in demo"
+    },
+    {
+      "id": "T5",
+      "group": "V2V link and module",
+      "asset": "CAN input integrity",
+      "property": "integrity",
+      "stride": "Tampering",
+      "threat": "An OBD-II dongle injects brake-pressure frames and the module validly signs a fake warning",
+      "damage": "Phantom braking by followers; the innocent owner's car can be revoked",
+      "impact": {
+        "S": "severe",
+        "O": "major"
+      },
+      "attack_path": "Aftermarket dongle or a compromised ECU on the vehicle bus",
+      "attack_potential": {
+        "elapsed_time": "<=1 week",
+        "expertise": "proficient",
+        "knowledge": "public",
+        "window": "easy",
+        "equipment": "standard"
+      },
+      "controls": [
+        {
+          "name": "Sender guard: the module's own IMU must confirm a hard brake",
+          "where": "trustlayer/module.py:GUARD_IMU_DECEL",
+          "status": "default"
+        },
+        {
+          "name": "Guard downgrade: unconfirmed brakes go out warn-only",
+          "where": "trustlayer/options.py:guard_mode",
+          "status": "option"
+        }
+      ],
+      "tests": [
+        "test_director.TestEveryAttack.test_can_inject",
+        "test_every_check.TestModuleGuardAndTimeChecks.test_guard_can_imu_mismatch_blocked",
+        "test_research_options.TestLowGrip.test_downgraded_dongle_causes_no_phantom_braking"
+      ],
+      "experiments": [
+        "attack-matrix",
+        "low-grip"
+      ],
+      "r155": "4.3.5",
+      "residual": "With downgrade on, a dongle causes warn-only alerts (no automatic braking).",
+      "status": "in demo"
+    },
+    {
+      "id": "T6",
+      "group": "V2V link and module",
+      "asset": "Message truth",
+      "property": "integrity",
+      "stride": "Tampering",
+      "threat": "A compromised module lies with a valid key (fake brake, ghost car)",
+      "damage": "Phantom braking",
+      "impact": {
+        "S": "severe"
+      },
+      "attack_path": "Firmware compromise, e.g. through an engineering port",
+      "attack_potential": {
+        "elapsed_time": "<=1 week",
+        "expertise": "expert",
+        "knowledge": "restricted",
+        "window": "easy",
+        "equipment": "standard"
+      },
+      "controls": [
+        {
+          "name": "Physics checks, evidence-based reports and revocation",
+          "where": "trustlayer/mbd.py:plausibility",
+          "status": "default"
+        }
+      ],
+      "tests": [
+        "test_director.TestEveryAttack.test_compromise_fake",
+        "test_director.TestEveryAttack.test_compromise_ghost"
+      ],
+      "experiments": [
+        "attack-matrix"
+      ],
+      "r155": "4.3.6",
+      "residual": "Consistent slow lies, pulsed brakes and gradual ghost drift (RED_TEAM.md #3-#6).",
+      "status": "in demo"
+    },
+    {
+      "id": "T7",
+      "group": "V2V link and module",
+      "asset": "Signing key",
+      "property": "confidentiality",
+      "stride": "Information disclosure",
+      "threat": "Key or firmware extraction through the USB engineering port",
+      "damage": "Unlimited validly signed lies; fleet-wide clone risk",
+      "impact": {
+        "S": "severe",
+        "F": "major"
+      },
+      "attack_path": "Physical access to a parked or pilot vehicle",
+      "attack_potential": {
+        "elapsed_time": "<=1 month",
+        "expertise": "expert",
+        "knowledge": "restricted",
+        "window": "easy",
+        "equipment": "specialized"
+      },
+      "controls": [
+        {
+          "name": "Keys stay in the secure element (modelled: the key object never leaves the module)",
+          "where": "trustlayer/module.py:self.keys",
+          "status": "default"
+        }
+      ],
+      "r155": "4.3.6",
+      "residual": "Production needs the port disabled or authenticated, signed firmware and secure debug.",
+      "status": "discussed",
+      "tests": [],
+      "experiments": []
+    },
+    {
+      "id": "T8",
+      "group": "V2V link and module",
+      "asset": "Module firmware",
+      "property": "integrity",
+      "stride": "Elevation of privilege",
+      "threat": "A malformed radio frame triggers a parser bug and remote code execution",
+      "damage": "Full module compromise from strangers",
+      "impact": {
+        "S": "severe"
+      },
+      "attack_path": "Over the air",
+      "attack_potential": {
+        "elapsed_time": "<=1 month",
+        "expertise": "expert",
+        "knowledge": "restricted",
+        "window": "unlimited",
+        "equipment": "specialized"
+      },
+      "controls": [
+        {
+          "name": "Fixed-size decoding, length checks before parsing, fuzzing",
+          "where": "trustlayer/message.py:def decode",
+          "status": "default"
+        }
+      ],
+      "tests": [
+        "test_every_check.TestFreshnessAndQueueChecks.test_malformed_blocked",
+        "test_tools.TestFuzzRun.test_run_reports_counts_for_every_target"
+      ],
+      "r155": "4.3.2",
+      "residual": "Memory-safe parsing and sandboxing in the real firmware.",
+      "status": "in demo",
+      "experiments": []
+    },
+    {
+      "id": "T9",
+      "group": "V2V link and module",
+      "asset": "Vehicle CAN bus",
+      "property": "integrity",
+      "stride": "Elevation of privilege",
+      "threat": "Compromised firmware turns off listen-only mode and writes frames: a radio-to-brakes path",
+      "damage": "Direct control of vehicle functions",
+      "impact": {
+        "S": "severe"
+      },
+      "attack_path": "T7 or T8, then CAN transmit",
+      "attack_potential": {
+        "elapsed_time": "<=1 month",
+        "expertise": "expert",
+        "knowledge": "confidential",
+        "window": "moderate",
+        "equipment": "specialized"
+      },
+      "r155": "4.3.6",
+      "residual": "Needs hardware-enforced silent mode and a CAN transmit gate; not modelled.",
+      "status": "discussed",
+      "tests": [],
+      "experiments": [],
+      "controls": []
+    },
+    {
+      "id": "T10",
+      "group": "V2V link and module",
+      "asset": "Driver privacy",
+      "property": "confidentiality",
+      "stride": "Information disclosure",
+      "threat": "A fixed certificate ID lets anyone with a radio track a vehicle",
+      "damage": "Location tracking of a person",
+      "impact": {
+        "P": "major"
+      },
+      "attack_path": "Passive listening",
+      "attack_potential": {
+        "elapsed_time": "<=1 day",
+        "expertise": "proficient",
+        "knowledge": "public",
+        "window": "unlimited",
+        "equipment": "specialized"
+      },
+      "controls": [
+        {
+          "name": "Pseudonym change (modelled for experiments)",
+          "where": "trustlayer/module.py:def change_pseudonym",
+          "status": "option"
+        }
+      ],
+      "experiments": [
+        "pseudonyms"
+      ],
+      "r155": "4.3.6",
+      "residual": "Rotation policy and linkability by the authority only are not modelled.",
+      "status": "discussed",
+      "tests": []
+    },
+    {
+      "id": "T11",
+      "group": "V2V link and module",
+      "asset": "Cloud hazard relay (V2C)",
+      "property": "integrity",
+      "stride": "Spoofing",
+      "threat": "One fake hazard is relayed to a whole route",
+      "damage": "Mass false alerts, loss of trust in warnings",
+      "impact": {
+        "O": "major",
+        "S": "moderate"
+      },
+      "attack_path": "Compromised vehicle or forged upload",
+      "attack_potential": {
+        "elapsed_time": "<=1 week",
+        "expertise": "proficient",
+        "knowledge": "restricted",
+        "window": "moderate",
+        "equipment": "standard"
+      },
+      "r155": "4.3.1",
+      "residual": "Relay only on corroboration from several independent vehicles; not modelled.",
+      "status": "discussed",
+      "tests": [],
+      "experiments": [],
+      "controls": []
+    },
+    {
+      "id": "T20",
+      "group": "V2V link and module",
+      "asset": "Misbehaviour reporting",
+      "property": "integrity",
+      "stride": "Repudiation",
+      "threat": "Hacked vehicles file false reports so the authority revokes an honest vehicle (framing)",
+      "damage": "Honest car loses V2V; the defence becomes the weapon",
+      "impact": {
+        "O": "major",
+        "S": "moderate"
+      },
+      "attack_path": "Two compromised modules with valid keys",
+      "attack_potential": {
+        "elapsed_time": "<=1 month",
+        "expertise": "expert",
+        "knowledge": "restricted",
+        "window": "easy",
+        "equipment": "specialized"
+      },
+      "controls": [
+        {
+          "name": "Evidence-checked reports; false reporters are revoked",
+          "where": "trustlayer/authority.py:def _check_evidence",
+          "status": "default"
+        }
+      ],
+      "tests": [
+        "test_director.TestEveryAttack.test_false_report"
+      ],
+      "experiments": [
+        "attack-matrix",
+        "revocation"
+      ],
+      "r155": "4.3.1",
+      "residual": "Sparse witnesses and evidence gaps can leave a liar unrevoked (RED_TEAM.md).",
+      "status": "in demo"
+    },
+    {
+      "id": "T21",
+      "group": "Side effects of the controls (found by experiments)",
+      "asset": "Genuine hard-brake warning",
+      "property": "availability",
+      "stride": "Denial of service",
+      "threat": "On a low-grip road the sender guard holds back a genuine hard brake (or, without the guard, receivers report the honest car)",
+      "damage": "Followers get no warning in exactly the situation where they can't stop",
+      "impact": {
+        "S": "severe"
+      },
+      "attack_path": "No attacker: ice, snow or a wet road",
+      "attack_potential": null,
+      "controls": [
+        {
+          "name": "Guard downgrade: send at once as UNCONFIRMED, warn-only",
+          "where": "trustlayer/module.py:FLAG_UNCONFIRMED",
+          "status": "option"
+        },
+        {
+          "name": "Receivers skip deceleration checks on UNCONFIRMED brakes",
+          "where": "trustlayer/mbd.py:unconfirmed",
+          "status": "option"
+        }
+      ],
+      "tests": [
+        "test_research_options.TestLowGrip.test_ice_hold_suppresses_genuine_warning",
+        "test_research_options.TestLowGrip.test_ice_downgrade_warns_every_follower",
+        "test_research_options.TestLowGrip.test_ice_without_guard_revokes_honest_car"
+      ],
+      "experiments": [
+        "low-grip",
+        "guard-threshold"
+      ],
+      "r155": "4.3.7",
+      "residual": "With the demo default (hold) the gap remains. Downgrade needs ISO 26262 / SOTIF analysis and low-grip test data; ABS/ESC activity as extra evidence is not modelled.",
+      "status": "option"
+    },
+    {
+      "id": "T22",
+      "group": "Side effects of the controls (found by experiments)",
+      "asset": "Honest vehicle's V2V service",
+      "property": "availability",
+      "stride": "Denial of service",
+      "threat": "A GNSS re-fix after a tunnel looks like a teleport, so honest cars are reported and revoked",
+      "damage": "Honest cars lose V2V; their real warnings are ignored",
+      "impact": {
+        "O": "major",
+        "S": "major"
+      },
+      "attack_path": "No attacker: tunnels, urban canyons",
+      "attack_potential": null,
+      "controls": [
+        {
+          "name": "Re-fix tolerance: marked re-fix frames, one jump per 5 s",
+          "where": "trustlayer/mbd.py:def refix_accepted",
+          "status": "option"
+        },
+        {
+          "name": "Staged revocation: quarantine first, permanent on a second decision",
+          "where": "trustlayer/authority.py:QUARANTINE_S",
+          "status": "option"
+        }
+      ],
+      "tests": [
+        "test_research_options.TestGnssRefix.test_refix_without_tolerance_revokes_honest_cars",
+        "test_research_options.TestGnssRefix.test_refix_tolerance_prevents_false_alarms",
+        "test_research_options.TestGnssRefix.test_ghost_still_blocked_with_tolerance",
+        "test_research_options.TestStagedRevocation.test_quarantine_lifts_after_its_time"
+      ],
+      "experiments": [
+        "gnss-refix",
+        "revocation"
+      ],
+      "r155": "4.3.7",
+      "residual": "A hacked module may shift its position by up to 50 m every 5 s. Frequent multipath jumps are not modelled.",
+      "status": "option"
+    },
+    {
+      "id": "T23",
+      "group": "Side effects of the controls (found by experiments)",
+      "asset": "Receiver verification capacity",
+      "property": "availability",
+      "stride": "Denial of service",
+      "threat": "Dense traffic needs more signature checks than the receiver can do, so frames queue up and go stale",
+      "damage": "Neighbours' position updates are lost (45% with 100 cars in range at 400 checks/s), so awareness of nearby cars degrades; hard-brake warnings still arrive because they jump the queue, one frame later than normal",
+      "impact": {
+        "O": "major",
+        "S": "moderate"
+      },
+      "attack_path": "No attacker: about 60 neighbours in range on a busy multi-lane road",
+      "attack_potential": null,
+      "controls": [
+        {
+          "name": "Hard-brake frames first in the queue",
+          "where": "trustlayer/receiver.py:hard-brake frames go first",
+          "status": "default"
+        }
+      ],
+      "tests": [
+        "test_research_options.TestDensity.test_dense_traffic_overloads_receiver_but_hard_brakes_get_through"
+      ],
+      "experiments": [
+        "density"
+      ],
+      "r155": "4.3.7",
+      "residual": "Applications that rely on position awareness would suffer under overload. Needs measured crypto throughput on the target hardware, and verify-on-demand (check nearby and closing cars first).",
+      "status": "in demo"
+    },
+    {
+      "id": "T24",
+      "group": "Side effects of the controls (found by experiments)",
+      "asset": "Warning from a new neighbour",
+      "property": "availability",
+      "stride": "Denial of service",
+      "threat": "After a pseudonym change, neighbours drop the car's hard brakes until they learn its new certificate",
+      "damage": "Warning delayed by up to a second (about 20 m at 80 km/h)",
+      "impact": {
+        "S": "major"
+      },
+      "attack_path": "No attacker: normal pseudonym rotation",
+      "attack_potential": null,
+      "controls": [
+        {
+          "name": "Hold-for-cert: sender pushes its certificate on a hard brake; receivers hold briefly",
+          "where": "trustlayer/receiver.py:def _hold",
+          "status": "option"
+        }
+      ],
+      "tests": [
+        "test_research_options.TestHoldForCert.test_hold_for_cert_cuts_new_neighbour_delay",
+        "test_research_options.TestHoldForCert.test_held_frames_are_bounded_and_expire"
+      ],
+      "experiments": [
+        "pseudonyms"
+      ],
+      "r155": "4.3.7",
+      "residual": "Fake hard brakes paired with replayed real certificates may use some verification budget (bounded, not measured).",
+      "status": "option"
+    },
+    {
+      "id": "T12",
+      "group": "Fleet learning and model deployment",
+      "asset": "Training data",
+      "property": "integrity",
+      "stride": "Tampering",
+      "threat": "A compromised vehicle uploads mislabelled records (pedestrians labelled empty road)",
+      "damage": "The fleet model stops seeing pedestrians",
+      "impact": {
+        "S": "severe"
+      },
+      "attack_path": "Compromised edge device with a valid key",
+      "attack_potential": {
+        "elapsed_time": "<=1 month",
+        "expertise": "expert",
+        "knowledge": "restricted",
+        "window": "easy",
+        "equipment": "specialized"
+      },
+      "controls": [
+        {
+          "name": "Signed records, label screen against the trusted model, per-vehicle caps, quarantine",
+          "where": "trustlayer/fleet.py:FLAG_SHARE",
+          "status": "default"
+        }
+      ],
+      "tests": [
+        "test_fleet.TestFleetAttacks.test_poison_with_checks_on"
+      ],
+      "experiments": [
+        "fleet-poisoning"
+      ],
+      "r155": "4.3.6",
+      "residual": "See T25.",
+      "status": "in demo"
+    },
+    {
+      "id": "T25",
+      "group": "Fleet learning and model deployment",
+      "asset": "Training data",
+      "property": "integrity",
+      "stride": "Tampering",
+      "threat": "Boundary poisoning: records the model is unsure about, labelled to pull the decision boundary, pass the screening",
+      "damage": "Hard-to-see pedestrians are missed while the ordinary test set still looks fine",
+      "impact": {
+        "S": "severe"
+      },
+      "attack_path": "Compromised edge device with a valid key, uploading in-between scenes",
+      "attack_potential": {
+        "elapsed_time": "<=1 month",
+        "expertise": "expert",
+        "knowledge": "restricted",
+        "window": "easy",
+        "equipment": "specialized"
+      },
+      "tests": [
+        "test_research_options.TestFleetBoundaryPoisoning.test_boundary_poison_hurts_hard_cases_only"
+      ],
+      "experiments": [
+        "fleet-poisoning"
+      ],
+      "r155": "4.3.6",
+      "residual": "Open: needs a held-out set of hard cases as a release gate, per-vehicle limits on low-confidence records, robust aggregation.",
+      "status": "open",
+      "controls": []
+    },
+    {
+      "id": "T13",
+      "group": "Fleet learning and model deployment",
+      "asset": "Data provenance",
+      "property": "integrity",
+      "stride": "Tampering",
+      "threat": "Records deleted or reordered in transit, e.g. to hide a near miss",
+      "damage": "Lost safety evidence; biased training",
+      "impact": {
+        "O": "major"
+      },
+      "attack_path": "Network or ingest compromise",
+      "attack_potential": {
+        "elapsed_time": "<=1 month",
+        "expertise": "expert",
+        "knowledge": "confidential",
+        "window": "moderate",
+        "equipment": "standard"
+      },
+      "controls": [
+        {
+          "name": "Per-vehicle hash chains",
+          "where": "trustlayer/fleet.py:GENESIS",
+          "status": "default"
+        }
+      ],
+      "tests": [
+        "test_fleet.TestFleetAttacks.test_delete_with_checks_on",
+        "test_fleet.TestHashChain.test_gap_is_quarantined_and_chain_resyncs"
+      ],
+      "r155": "4.3.1",
+      "residual": "None known in the model.",
+      "status": "in demo",
+      "experiments": []
+    },
+    {
+      "id": "T14",
+      "group": "Fleet learning and model deployment",
+      "asset": "Data lake integrity",
+      "property": "integrity",
+      "stride": "Tampering",
+      "threat": "An insider edits a stored record",
+      "damage": "Poisoned training data from inside",
+      "impact": {
+        "S": "major"
+      },
+      "attack_path": "Insider with storage access",
+      "attack_potential": {
+        "elapsed_time": "<=1 day",
+        "expertise": "proficient",
+        "knowledge": "confidential",
+        "window": "easy",
+        "equipment": "standard"
+      },
+      "controls": [
+        {
+          "name": "Signatures stay with records; on-demand audit",
+          "where": "trustlayer/fleet.py:def audit",
+          "status": "default"
+        }
+      ],
+      "tests": [
+        "test_fleet.TestAudit.test_audit_before_and_after_insider_edit"
+      ],
+      "r155": "4.3.1",
+      "residual": "Audit is on demand; a scheduled audit is the next step.",
+      "status": "in demo",
+      "experiments": []
+    },
+    {
+      "id": "T15",
+      "group": "Fleet learning and model deployment",
+      "asset": "Device identity",
+      "property": "authenticity",
+      "stride": "Spoofing",
+      "threat": "An unregistered device joins collective learning",
+      "damage": "Untrusted data in training",
+      "impact": {
+        "S": "major"
+      },
+      "attack_path": "Fake client",
+      "attack_potential": {
+        "elapsed_time": "<=1 week",
+        "expertise": "proficient",
+        "knowledge": "restricted",
+        "window": "unlimited",
+        "equipment": "standard"
+      },
+      "controls": [
+        {
+          "name": "Device registry and per-record signatures",
+          "where": "trustlayer/fleet.py:def _verify_record",
+          "status": "default"
+        }
+      ],
+      "tests": [
+        "test_fleet.TestFleetAttacks.test_inject_with_checks_on"
+      ],
+      "r155": "4.3.1",
+      "residual": "None known in the model.",
+      "status": "in demo",
+      "experiments": []
+    },
+    {
+      "id": "T16",
+      "group": "Fleet learning and model deployment",
+      "asset": "Model integrity",
+      "property": "integrity",
+      "stride": "Tampering",
+      "threat": "A tampered model is pushed to the fleet",
+      "damage": "Every vehicle runs a broken perception model",
+      "impact": {
+        "S": "severe"
+      },
+      "attack_path": "Update-server compromise",
+      "attack_potential": {
+        "elapsed_time": "<=1 month",
+        "expertise": "expert",
+        "knowledge": "confidential",
+        "window": "moderate",
+        "equipment": "standard"
+      },
+      "controls": [
+        {
+          "name": "Signed release manifest, hash check on the vehicle",
+          "where": "trustlayer/fleet.py:def _install",
+          "status": "default"
+        }
+      ],
+      "tests": [
+        "test_fleet.TestFleetAttacks.test_tamper_model_with_checks_on"
+      ],
+      "r155": "4.3.3",
+      "residual": "Release key held offline (not modelled).",
+      "status": "in demo",
+      "experiments": []
+    },
+    {
+      "id": "T17",
+      "group": "Fleet learning and model deployment",
+      "asset": "Model version",
+      "property": "integrity",
+      "stride": "Tampering",
+      "threat": "An old, validly signed model with a known flaw is replayed",
+      "damage": "Known flaw reintroduced fleet-wide",
+      "impact": {
+        "S": "major"
+      },
+      "attack_path": "Replay of an old release",
+      "attack_potential": {
+        "elapsed_time": "<=1 week",
+        "expertise": "expert",
+        "knowledge": "confidential",
+        "window": "moderate",
+        "equipment": "standard"
+      },
+      "controls": [
+        {
+          "name": "Anti-rollback: version must increase",
+          "where": "trustlayer/fleet.py:def _install",
+          "status": "default"
+        }
+      ],
+      "tests": [
+        "test_fleet.TestFleetAttacks.test_rollback_with_checks_on"
+      ],
+      "r155": "4.3.3",
+      "residual": "None known in the model.",
+      "status": "in demo",
+      "experiments": []
+    },
+    {
+      "id": "T18",
+      "group": "Fleet learning and model deployment",
+      "asset": "Sidecar isolation",
+      "property": "integrity",
+      "stride": "Elevation of privilege",
+      "threat": "A compromised learning sidecar (it has an uplink) reaches the driving stack",
+      "damage": "Remote path into vehicle control",
+      "impact": {
+        "S": "severe"
+      },
+      "attack_path": "Lateral movement on the edge computer",
+      "attack_potential": {
+        "elapsed_time": "<=1 month",
+        "expertise": "expert",
+        "knowledge": "confidential",
+        "window": "moderate",
+        "equipment": "specialized"
+      },
+      "r155": "4.3.5",
+      "residual": "Needs enforced isolation (separate hardware, VM, one-way data path); not modelled.",
+      "status": "discussed",
+      "tests": [],
+      "experiments": [],
+      "controls": []
+    },
+    {
+      "id": "T19",
+      "group": "Fleet learning and model deployment",
+      "asset": "Workshop rover",
+      "property": "integrity",
+      "stride": "Spoofing",
+      "threat": "Any laptop on the workshop Wi-Fi publishes ROS 2 brake or steer topics",
+      "damage": "Unexpected rover motion",
+      "impact": {
+        "S": "moderate"
+      },
+      "attack_path": "Default ROS 2 without SROS2",
+      "attack_potential": {
+        "elapsed_time": "<=1 day",
+        "expertise": "proficient",
+        "knowledge": "public",
+        "window": "easy",
+        "equipment": "standard"
+      },
+      "r155": "4.3.5",
+      "residual": "SROS2 and network isolation; not modelled.",
+      "status": "discussed",
+      "tests": [],
+      "experiments": [],
+      "controls": []
+    }
+  ]
+}

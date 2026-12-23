@@ -28,6 +28,7 @@ for the gaps, drawn only from public information.
 - [Fleet learning](#fleet-learning)
 - [What's real and what's simulated](#whats-real-and-whats-simulated)
 - [Testing](#testing)
+- [Research and threat modelling](#research-and-threat-modelling)
 - [Layout](#layout)
 - [The demo's own security](#the-demos-own-security)
 - [Standards it maps to](#standards-it-maps-to)
@@ -189,7 +190,7 @@ pre-check 0.9 µs, about 88 times cheaper than one signature check. See
 ## Testing
 
 ```bash
-.venv/bin/python -m unittest -v      # 466 tests across 29 files, about 2–3 minutes
+.venv/bin/python -m unittest -v      # 504 tests across 30 files, about 2–3 minutes
 .venv/bin/python tools/fuzz.py       # 73,000 malformed inputs against the decoders, receiver, authority and fleet ingest
 .venv/bin/python tools/mutate.py     # AST mutation testing against trustlayer/
 .venv/bin/python tools/bench.py      # crypto speed and simulator tick time on this machine
@@ -197,7 +198,7 @@ pre-check 0.9 µs, about 88 times cheaper than one signature check. See
 
 | Check | Result |
 |---|---|
-| Unit, scenario, abuse, determinism, packet-loss and server stress tests | 466 pass on Python 3.10 to 3.14 (one long soak runs only with `TL_SLOW=1`) |
+| Unit, scenario, abuse, determinism, packet-loss, server stress and research tests | 504 pass (one long soak runs only with `TL_SLOW=1`); the original 466 ran on Python 3.10 to 3.14, and CI runs all of them on every push |
 | Fuzzing | 73,000 malformed inputs, 0 crashes |
 | Mutation testing (`mbd.py`, `authority.py`) | 117 of 119 mutants killed (98.3%); the other 2 are equivalent |
 | Line coverage across `trustlayer/` | 90.1% |
@@ -206,6 +207,48 @@ pre-check 0.9 µs, about 88 times cheaper than one signature check. See
 | Bugs found by testing | 39, all fixed |
 
 What was tested and what it found: [docs/TEST_REPORT.md](docs/TEST_REPORT.md).
+
+## Research and threat modelling
+
+Version 0.2 turns the demo into a testbed. The demo's behaviour is unchanged; everything
+below is opt-in.
+
+- **Real-world conditions** (`trustlayer/options.py`): road grip, GNSS re-fixes after tunnels,
+  IMU bias, up to 100 cars on up to 8 lanes.
+- **Alternative designs**, each a fix for a problem found in review: the sender guard
+  *downgrades* an unconfirmed hard brake instead of dropping it, receivers tolerate a marked
+  GNSS re-fix, revocation starts as a quarantine, and a new neighbour's hard brake waits briefly
+  for its certificate.
+- **Every threshold in one registry** (`trustlayer/params.py`), so experiments can sweep them.
+- **A headless experiment runner** (`trustlayer/lab.py`, `tools/experiment.py`): any scenario,
+  any option, any threshold, many seeds, in seconds.
+- **A machine-readable TARA** (`docs/tara.json`, `tools/tara.py`): ratings from the ISO/SAE 21434
+  attack-potential method, and a check, run by the test suite, that every threat links to real
+  code, tests and experiments.
+
+```bash
+.venv/bin/python tools/experiment.py list
+.venv/bin/python tools/experiment.py scenario real-brake --set grip=0.15 --set guard_mode=downgrade
+.venv/bin/python tools/experiment.py run all --seeds 3 --write     # regenerates docs/EXPERIMENTS.md
+.venv/bin/python tools/tara.py                                     # regenerates docs/TARA.md
+```
+
+What the experiments found (full tables in [docs/EXPERIMENTS.md](docs/EXPERIMENTS.md)):
+
+| Question | Demo default | With the alternative design |
+|---|---|---|
+| Real hard brake on ice: followers warned | 0% (the guard holds it back) | 100%, warn-only (downgrade) |
+| GNSS re-fixes of 10 m or more: honest cars revoked per minute | 4 | 0 (re-fix tolerance) |
+| One false positive: honest car locked out | rest of the run | 60 s (staged revocation) |
+| Warning from a car with a new pseudonym: delay | 0.9 s, 35 frames lost | 0.2 s, none lost (hold-for-cert) |
+| Attacks blocked with all four designs on | 8 of 8 | 8 of 8 |
+| 100 cars on 4 lanes (59 in radio range) | Hard-brake warnings all on time, but 44% of position updates lost | None lost with 1,000 verifications/s |
+| Boundary poisoning of fleet learning | Hard-to-see pedestrians detected: 66% falls to 9-18% | No fix yet: an open gap |
+
+Start with [docs/RND_GUIDE.md](docs/RND_GUIDE.md). How the code fits together:
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). How to add a check, attack, option or experiment:
+[docs/EXTENDING.md](docs/EXTENDING.md). What is still missing:
+[docs/RND_READINESS.md](docs/RND_READINESS.md).
 
 ## Layout
 
@@ -225,10 +268,21 @@ trustlayer/
   director.py           runs attacks for the dashboard buttons
   fleet.py              signed record chains, ingest screening, training, signed releases
   server.py             HTTP + Server-Sent Events (standard library only)
+  options.py            optional real-world conditions and alternative defence designs
+  params.py             registry of every tunable threshold, with units
+  lab.py                headless scenarios on a simulated clock, with metrics
+  experiments.py        the eight predefined experiments
 dashboard/              index.html, style.css, app.js (no frameworks, works offline)
 docs/
+  RND_GUIDE.md          using TrustLayer for research and threat modelling
+  ARCHITECTURE.md       components, one tick step by step, real versus modelled
+  EXTENDING.md          recipes: add a check, attack, option, experiment or threat
+  EXPERIMENTS.md        results of the eight experiments (generated)
+  TARA.md               rated, traceable threat register (generated from tara.json)
+  tara.json, tara.csv   the TARA source, and a spreadsheet export
+  RND_READINESS.md      20-point checklist: what an R&D team needs, and what's missing
   FINDINGS.md           gaps found from public information, and questions to ask
-  THREAT_MODEL.md       TARA in ISO/SAE 21434 style, with regulatory mapping and known limits
+  THREAT_MODEL.md       first TARA in ISO/SAE 21434 style, regulatory mapping and known limits
   DEMO_SCRIPT.md        8-minute talk track and likely questions
   TEST_REPORT.md        what was tested, how, and the 39 bugs testing found
   BENCHMARK.md          measured crypto speed and simulator tick time
@@ -242,9 +296,13 @@ tests/
   test_*.py             unit, scenario, edge-case, abuse, fuzz, soak, packet-loss, red-team,
                         mutation, regression and server stress tests
 tools/
+  experiment.py         run scenarios and experiments, write docs/EXPERIMENTS.md
+  tara.py               rate and check the TARA, write docs/TARA.md and tara.csv
   fuzz.py               fuzzer for decoders, receiver, authority and fleet ingest
   mutate.py             AST mutation tester using the Python standard library
   bench.py              benchmark
+.github/workflows/      CI: the full test suite, the TARA check and a quick fuzz run on every push
+pyproject.toml          package metadata
 ```
 
 ## The demo's own security
@@ -288,35 +346,45 @@ The dashboard can launch attacks, so it is locked down like any control panel:
   and backdoor triggers need robust aggregation and trigger testing.
 - No real product was tested. The findings are hypotheses from public pages.
 
-Safety and real-world gaps found in a review of the code:
+Safety and real-world gaps found in a review of the code. Each is now measured in
+[docs/EXPERIMENTS.md](docs/EXPERIMENTS.md), and most have an alternative design you can switch on:
 
 - **Low-grip roads.** On ice or a wet road a genuine hard brake may slow the car by only 1–2 m/s².
   The sender guard needs 3 m/s², so it holds back a real warning. In a test with full brake pressure
-  and −2.0 m/s² of slowing, 0 of 30 warnings were sent. The simulation can't show this on its own,
-  because it derives brake pressure from deceleration (`trustlayer/module.py`).
-- **GNSS jumps.** The teleport check flags position jumps over 8 m, and the simulation models only
-  0.3 m of GNSS noise. Real jumps after tunnels or between tall buildings can be larger and would
-  cause false reports.
-- **Permanent revocation.** A revoked car stays revoked; there is no expiry, review or appeal.
-- **Dense traffic.** The receiver budget is 400 verifications a second; 100 neighbours at 10 Hz
-  need 1,000.
+  and −2.0 m/s² of slowing, 0 of 30 warnings were sent. The demo's road never shows this, because
+  braking is never limited by grip; with `grip=0.15` (ice) 0% of followers are warned.
+  Option: `guard_mode="downgrade"` warns 100% of them, warn-only.
+- **GNSS jumps.** The teleport check flags position jumps over 8 m, and the demo models only
+  0.3 m of GNSS noise. With re-fixes of 10 m or more after tunnels (`gnss_refix_every_s`), about
+  4 honest cars a minute are revoked. Option: `refix_tolerance=True`.
+- **Permanent revocation.** By default a revoked car stays revoked; there is no expiry, review or
+  appeal. Option: `revocation="staged"` (a quarantine first, then review).
+- **Dense traffic.** The receiver budget is 400 verifications a second. With 59 neighbours in range
+  it is overloaded and 44% of position updates are dropped; hard-brake warnings still arrive because
+  they go first. Real limits need measured hardware throughput.
 - **New neighbours.** Beacons from senders whose certificate hasn't been learned yet are dropped,
-  hard-brake warnings included, and only 3 new certificates are learned per second in total.
+  hard-brake warnings included, and only 3 new certificates are learned per second in total: a
+  0.9 s delay after a pseudonym change. Option: `unknown_eebl="hold-for-cert"` (0.2 s).
 
 ## Roadmap: from demo to product
 
-1. **Downgrade, don't drop.** The sender guard marks an unconfirmed hard brake instead of holding it,
-   uses ABS/ESC activity and wheel slip as extra evidence, and gates only automatic braking. Thresholds
-   calibrated on low-grip test data, with ISO 26262 and SOTIF analysis.
-2. **Staged revocation.** Local distrust, then a time-limited quarantine at the misbehaviour authority,
-   human review, and a re-enrolment path.
-3. **Real-world inputs.** GNSS quality flags and IMU dead-reckoning around tunnels; checks that need
-   repeated violations before reporting.
-4. **Throughput.** Verify-on-demand (hard brakes and cars ahead first), full certificates in hard-brake
-   frames, and limits sized to the measured hardware.
-5. **Pseudonym certificates** that rotate, with only the authority able to link them for revocation.
-6. **Field validation.** Shadow mode (log only) on a test fleet, false alarms per 1,000 km, then enforcement.
-7. **Port** the rules and tests to C or Rust in the module firmware, with crypto in the secure element.
+Prototyped in 0.2 as options, with measurements:
+- **Downgrade, don't drop** (`guard_mode="downgrade"`). Next: ABS/ESC activity and wheel slip as
+  extra evidence, calibration on low-grip test data, ISO 26262 and SOTIF analysis.
+- **Staged revocation** (`revocation="staged"`), with human review through `confirm()` and `clear()`.
+- **GNSS re-fix tolerance** (`refix_tolerance=True`). Next: the module's real GNSS quality flags.
+- **Certificates pushed with hard brakes** (`unknown_eebl="hold-for-cert"`).
+
+Still to do:
+1. **Throughput.** Verify-on-demand (hard brakes and cars ahead first) and limits sized to the measured
+   hardware: in the density experiment, hard-brake warnings survive overload, but receivers lose
+   nearly half of their neighbours' position updates.
+2. **Fleet learning.** A held-out set of hard cases as a release gate, and limits on low-confidence
+   records: boundary poisoning gets through today.
+3. **Pseudonym rotation policy**, with only the authority able to link pseudonyms for revocation.
+4. **Field validation.** Shadow mode (log only) on a test fleet, false alarms per 1,000 km, then enforcement.
+5. **Port** the rules and tests to C or Rust in the module firmware, with crypto in the secure element,
+   and the IEEE 1609.2 / ETSI TS 103 097 message encoding.
 
 ## Author
 

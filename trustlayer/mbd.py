@@ -18,9 +18,27 @@ from __future__ import annotations
 import hashlib
 from dataclasses import dataclass
 
-from .message import Beacon, ring_delta
+from typing import TYPE_CHECKING
+
+from .message import FLAG_GNSS_REFIX, FLAG_UNCONFIRMED, Beacon, ring_delta
+
+if TYPE_CHECKING:
+    from .options import Options
 
 MAX_RUN = 60                # longest hard-brake run kept as evidence (6 s)
+
+# Physics check thresholds. trustlayer.params lists them with units for experiments.
+MAX_SPEED = 70.0            # m/s, above any road vehicle
+MAX_ACCEL = 12.0            # m/s^2, above what tyres can deliver
+EEBL_MIN_DECEL = -2.5       # a hard-brake flag needs at least this much reported deceleration
+TELEPORT_M = 8.0            # allowed error between reported and expected displacement
+TELEPORT_DT = (0.02, 2.0)   # only compare positions across this gap between messages (s)
+SPEED_ACCEL_TOL = 3.0       # allowed gap between claimed acceleration and its own speed change (m/s^2)
+B2B_DT = (0.02, 0.35)       # "back-to-back" messages for the speed-vs-accel check (s)
+NO_SLOWDOWN_S = 1.0         # after this long of hard braking...
+NO_SLOWDOWN_DV = 1.5        # ...speed must have dropped by at least this much (m/s)
+REFIX_MAX_M = 50.0          # largest GNSS re-fix jump accepted with refix_tolerance on
+REFIX_MIN_GAP_S = 5.0       # at most one accepted re-fix per sender in this time
 
 
 @dataclass
@@ -36,39 +54,58 @@ class Track:
     eebl_v0: float = 0.0
     frames: tuple[bytes, ...] = ()   # signed frames kept as evidence: the current hard-brake run, or the last frame
     eebl_run: tuple[tuple[float, float], ...] = ()  # (ts, speed) aligned with frames during an eebl run
+    refix_ts: float | None = None    # time of the sender's last accepted GNSS re-fix frame
 
 
 def consecutive(a: int, b: int) -> bool:
     return (b - a) & 0xFFFF == 1
 
 
-def plausibility(prev: Track | None, b: Beacon) -> tuple[str, str] | None:
-    """Physics checks on a validly signed message. Returns (check, detail) on failure."""
-    if b.speed > 70 or abs(b.accel) > 12:
+def plausibility(prev: Track | None, b: Beacon, opts: "Options | None" = None) -> tuple[str, str] | None:
+    """Physics checks on a validly signed message. Returns (check, detail) on failure.
+
+    `opts` switches on the optional designs in trustlayer.options; None means the demo defaults.
+    """
+    # A sender that marks its hard brake UNCONFIRMED has said it may not be decelerating
+    # much (low grip, or a CAN frame it couldn't verify), so the two checks that assume
+    # hard deceleration don't apply. Receivers only warn on such frames, never brake.
+    unconfirmed = bool(opts is not None and opts.guard_mode == "downgrade" and b.flags & FLAG_UNCONFIRMED)
+    if b.speed > MAX_SPEED or abs(b.accel) > MAX_ACCEL:
         return "limits", f"impossible values: {b.speed:.1f} m/s, {b.accel:+.1f} m/s²"
-    if b.eebl and b.accel > -2.5:
+    if b.eebl and not unconfirmed and b.accel > EEBL_MIN_DECEL:
         return "brake-without-decel", f"hard-brake flag set but reported deceleration is only {b.accel:+.1f} m/s²"
     if prev is None:
         return None
     dt = b.ts - prev.ts
-    if 0.02 <= dt <= 2.0:
+    if TELEPORT_DT[0] <= dt <= TELEPORT_DT[1]:
         disp = ring_delta(b.s, prev.s)
         expected = (b.speed + prev.speed) / 2 * dt
-        if abs(disp - expected) > 8.0:
+        if abs(disp - expected) > TELEPORT_M and not refix_accepted(prev, b, disp - expected, opts):
             return "teleport", f"position jumped {disp:+.0f} m in {dt * 1000:.0f} ms (expected {expected:+.0f} m)"
     # only on back-to-back messages: across a gap the car may have changed from braking to accelerating
-    if 0.02 <= dt <= 0.35 and consecutive(prev.seq, b.seq):
+    if B2B_DT[0] <= dt <= B2B_DT[1] and consecutive(prev.seq, b.seq):
         dvdt = (b.speed - prev.speed) / dt
-        if abs(dvdt - b.accel) > 3.0:
+        if abs(dvdt - b.accel) > SPEED_ACCEL_TOL:
             return "speed-vs-accel", f"claims {b.accel:+.1f} m/s² but its own speed changed {dvdt:+.1f} m/s²"
-    if b.eebl and prev.eebl_since is not None and b.ts - prev.eebl_since >= 1.0 and b.speed > prev.eebl_v0 - 1.5:
+    if (b.eebl and not unconfirmed and prev.eebl_since is not None and b.ts - prev.eebl_since >= NO_SLOWDOWN_S
+            and b.speed > prev.eebl_v0 - NO_SLOWDOWN_DV):
         return "no-slowdown", f"hard-brake warning for {b.ts - prev.eebl_since:.1f} s but speed fell only {prev.eebl_v0 - b.speed:.1f} m/s"
     return None
+
+
+def refix_accepted(prev: Track, b: Beacon, error_m: float, opts: "Options | None") -> bool:
+    """With refix_tolerance on, one marked GNSS re-fix jump per sender per REFIX_MIN_GAP_S is allowed."""
+    if opts is None or not opts.refix_tolerance or not b.flags & FLAG_GNSS_REFIX:
+        return False
+    if abs(error_m) > REFIX_MAX_M:
+        return False
+    return prev.refix_ts is None or b.ts - prev.refix_ts >= REFIX_MIN_GAP_S
 
 
 def track_after(prev: Track | None, b: Beacon, frame: bytes) -> Track:
     """The track a receiver keeps after accepting frame `b`."""
     t = Track(b.ts, b.s, b.speed, b.accel, b.eebl, b.seq, frames=(frame,))
+    t.refix_ts = b.ts if b.flags & FLAG_GNSS_REFIX else (prev.refix_ts if prev is not None else None)
     if b.eebl:
         if prev is not None and prev.eebl and prev.eebl_since is not None:
             t.frames = (prev.frames + (frame,))[-MAX_RUN:]
@@ -98,12 +135,12 @@ def evidence_problem(beacons: list[Beacon]) -> str | None:
     return None
 
 
-def replay_evidence(beacons: list[Beacon]) -> tuple[str, str] | None:
+def replay_evidence(beacons: list[Beacon], opts: "Options | None" = None) -> tuple[str, str] | None:
     """Re-run the receiver's checks on the evidence, rebuilding its track exactly."""
     prev: Track | None = None
     for b in beacons[:-1]:
         prev = track_after(prev, b, b"")
-    return plausibility(prev, beacons[-1])
+    return plausibility(prev, beacons[-1], opts)
 
 
 def report_body(reporter: bytes, accused: bytes, check: str, evidence: list[bytes]) -> bytes:

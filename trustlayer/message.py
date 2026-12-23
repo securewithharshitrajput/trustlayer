@@ -34,6 +34,8 @@ T_CERT = 0x12
 
 FLAG_EEBL = 0x01      # emergency electronic brake light (hard brake warning)
 FLAG_HAZARD = 0x02
+FLAG_UNCONFIRMED = 0x04   # hard brake the sender's own IMU could not confirm (guard_mode="downgrade")
+FLAG_GNSS_REFIX = 0x08    # this frame's position follows a GNSS re-fix (refix_tolerance option)
 
 _HEAD = struct.Struct(">B8sH")
 _TAIL = struct.Struct(">iiHHhB")

@@ -5,6 +5,9 @@ The radio channel is real UDP on localhost:
   * port 47000 - the "air": anyone can transmit raw frames into it (attacker.py does)
   * port 47001 - a sniffer copy of every vehicle frame (for attacker.py sniff)
   * port 47002 - a sniffer copy for the dashboard's built-in attacker
+
+World(options=Options(...)) switches on optional real-world conditions and
+alternative defence designs (see trustlayer.options); the defaults are the demo.
 """
 from __future__ import annotations
 
@@ -21,6 +24,7 @@ from .mbd import report_body
 from .message import (BEACON_LEN, BODY_LEN, FIELDS, FLAG_EEBL, RING_M, T_BEACON, Beacon, ahead_distance,
                       ring_delta)
 from .module import Module
+from .options import Options
 from .receiver import Item, Receiver
 
 AIR_PORT = 47000
@@ -32,6 +36,7 @@ V2V_HOLD_S = 1.0
 NEAR_MISS_GAP_M = 6.0
 CAR_LEN = 4.5
 MAX_EXTERNAL_PER_TICK = 600   # channel capacity for outside frames (6000/s); beyond that it is jamming
+G = 9.81
 
 LAYERS = ["sig", "fresh", "guard", "mbd", "flood", "time"]
 LAYER_NAMES = {
@@ -89,16 +94,20 @@ class Vehicle:
         self.index = index
         self.name = f"Car {index + 1}"
         self.s, self.v, self.a = s, v, 0.0
+        self.a_demand = 0.0             # what the brakes ask for; differs from `a` only on low grip
+        self.warnings: dict[bytes, tuple[float, str]] = {}   # UNCONFIRMED warnings shown to the driver
         self.v0 = 22.2 if index == 0 else 25.0
         self.real_brake_until = 0.0
         self.brakes: dict[bytes, tuple[float, str]] = {}
         self.phantom_until = 0.0
         self.near_miss = False
         self.gap = 999.0
+        self.lane = 0
         self.module = Module(self.name, index, world.authority, world.defenses,
-                             world.event, world.block_module, world.rng)
+                             world.event, world.block_module, world.rng, options=world.options)
         self.receiver = Receiver(self, world.authority, world.defenses,
-                                 world.on_block, world.on_react, world.event)
+                                 world.on_block, world.on_react, world.event,
+                                 warn=world.on_warn, options=world.options)
 
     def cancel_brake(self, digest: bytes) -> None:
         self.brakes.pop(digest, None)
@@ -108,7 +117,8 @@ class Vehicle:
 
 
 class World:
-    def __init__(self, seed: int | None = None, udp: bool = True):
+    def __init__(self, seed: int | None = None, udp: bool = True, options: Options | None = None):
+        self.options = options or Options()
         self.lock = threading.RLock()
         self.clock = time.time      # tests swap in a synthetic clock
         self.rng = random.Random(seed)
@@ -129,17 +139,27 @@ class World:
     # -------------------------------------------------------------- lifecycle
     def build(self) -> None:
         with self.lock:
-            self.authority = Authority(on_event=self.event, defenses=self.defenses, on_reject=self.block_module)
+            self.authority = Authority(on_event=self.event, defenses=self.defenses, on_reject=self.block_module,
+                                       options=self.options)
             self.authority.on_revoke.append(self._on_revoke)
             self.vehicles: list[Vehicle] = []
-            for i in range(6):
-                self.vehicles.append(Vehicle(self, i, (220.0 - i * 44.0) % RING_M, 22.0))
+            n, lanes = self.options.vehicles, self.options.lanes
+            per_lane = -(-n // lanes)
+            spacing = min(44.0, RING_M / per_lane)
+            # dense traffic starts near its steady speed: the IDM keeps about (3 m + 1 s x speed) of gap
+            speed = 22.0 if spacing >= 44.0 else max(2.0, min(22.0, spacing - CAR_LEN - 3.0))
+            for i in range(n):
+                lane, j = i % lanes, i // lanes
+                s = (220.0 - j * spacing - lane * spacing / lanes) % RING_M
+                self.vehicles.append(Vehicle(self, i, s, speed))
+                self.vehicles[-1].lane = lane
             for v in self.vehicles:                       # they have been driving together
                 for other in self.vehicles:
                     if other is not v:
                         v.receiver.learn_cert(other.module.cert)
             self.counters = Counter()
             self.blocks = Counter()
+            self.frames_delivered = 0
             self.worst_latency = 0.0
             self.window: dict | None = None
             self._seen: set[bytes] = set()
@@ -151,7 +171,8 @@ class World:
             self._incoming.clear()
             self.errors = 0
             self.tick_ms = {"last": 0.0, "avg": 0.0, "worst": 0.0}
-            self.event("info", "World reset: 6 vehicles enrolled with the authority, certificates issued.")
+            self.reactions: deque[dict] = deque(maxlen=20000)   # every warning a driver got, for experiments
+            self.event("info", f"World reset: {n} vehicles enrolled with the authority, certificates issued.")
 
     def start(self) -> None:
         self._running = True
@@ -211,6 +232,9 @@ class World:
         w = self.window
         if w:
             w["blocks"][reason] += 1
+        if (reason.startswith("mbd:") and reason != "mbd:local-distrust" and item.truth == "genuine"
+                and item.origin != "attacker"):
+            self.counters["mbd_false_alarm"] += 1     # a physics check flagged an honest car's real message
         if item.truth != "genuine" or reason == "revoked" or reason.startswith("mbd:"):
             return       # rejecting a caught or revoked liar is not silencing an honest car
         self.counters["genuine_rejected"] += 1
@@ -228,10 +252,29 @@ class World:
                 if w:
                     w["missed"] += 1
 
+    def on_warn(self, receiver: Receiver, digest: bytes, item: Item, now: float) -> None:
+        """An UNCONFIRMED hard-brake warning: the driver is warned, the car doesn't brake by itself."""
+        veh = receiver.owner
+        was = any(until > now for until, _ in veh.warnings.values())
+        veh.warnings[digest] = (now + V2V_HOLD_S, item.truth)
+        if was:
+            return
+        self.reactions.append({"t": now, "rx": veh.name, "origin": item.origin, "truth": item.truth,
+                               "kind": "warn", "latency": now - item.t_air})
+        if item.truth == "genuine":
+            self.counters["genuine_alerts"] += 1
+        else:
+            self.counters["nuisance_warnings"] += 1
+            if self.window:
+                self.window["nuisance"] = self.window.get("nuisance", 0) + 1
+
     def on_react(self, receiver: Receiver, digest: bytes, item: Item, now: float) -> None:
         veh = receiver.owner
         was = veh.v2v_active(now)
         veh.brakes[digest] = (now + V2V_HOLD_S, item.truth)
+        if not was:
+            self.reactions.append({"t": now, "rx": veh.name, "origin": item.origin, "truth": item.truth,
+                                   "kind": "brake", "latency": now - item.t_air})
         if item.truth == "genuine":
             lat = now - item.t_air
             self.worst_latency = max(self.worst_latency, lat)
@@ -263,14 +306,26 @@ class World:
             self.event("harm", f"{vehicle} was not hacked: {why}. It is now blacklisted and its owner has lost V2V.")
 
     # ------------------------------------------------------------------- tick
+    @staticmethod
+    def _leaders(cars: list) -> dict:
+        """The car ahead of each car, round the ring."""
+        order = sorted(cars, key=lambda x: x.s)
+        return {v: order[(i + 1) % len(order)] for i, v in enumerate(order)}
+
     def step(self, now: float) -> None:
         dt = min(0.25, max(0.02, now - self._last_t))
         self._last_t = now
         vs = self.vehicles
-        order = sorted(vs, key=lambda x: x.s)
+        grip = self.options.grip
+        if self.options.lanes == 1:
+            lead_of = self._leaders(vs)
+        else:
+            lead_of = {}
+            for lane in range(self.options.lanes):
+                lead_of.update(self._leaders([v for v in vs if v.lane == lane]))
         # 1. physics (Intelligent Driver Model + V2V reactions)
-        for i, v in enumerate(order):
-            lead = order[(i + 1) % len(order)]
+        for v in sorted(vs, key=lambda x: x.s):
+            lead = lead_of[v]
             gap = ahead_distance(v.s, lead.s) - CAR_LEN
             v.gap = gap
             a = idm(v.v, v.v0, gap, v.v - lead.v)
@@ -279,8 +334,11 @@ class World:
             if v.v2v_active(now):
                 a = min(a, V2V_BRAKE)
             a = max(-9.0, min(a, 2.0))
+            demand = a
+            if grip is not None:                 # tyres can't deliver more than mu x g
+                a = max(-grip * G, min(a, grip * G))
             v_new = max(0.0, v.v + a * dt)
-            v._next = (v_new, (v_new - v.v) / dt)
+            v._next = (v_new, (v_new - v.v) / dt, demand)
             close = gap < NEAR_MISS_GAP_M
             if close and not v.near_miss:
                 self.counters["near_miss"] += 1
@@ -289,15 +347,20 @@ class World:
                 self.event("harm", f"Near miss: {v.name} came within {max(gap, 0):.1f} m of {lead.name}.")
             v.near_miss = close
         for v in vs:
-            v.v, v.a = v._next
+            v.v, v.a, v.a_demand = v._next
             v.s = (v.s + v.v * dt) % RING_M
             for d in [d for d, (until, _) in v.brakes.items() if until <= now]:
                 del v.brakes[d]
+            if v.warnings:
+                for d in [d for d, (until, _) in v.warnings.items() if until <= now]:
+                    del v.warnings[d]
 
         # 2. every module senses, signs and transmits
         air: list[tuple[Item, Vehicle | None]] = []
         for v in vs:
-            for data, truth in v.module.sense_and_emit(now, v.s, v.v, v.a):
+            frames = (v.module.sense_and_emit(now, v.s, v.v, v.a) if grip is None
+                      else v.module.sense_and_emit(now, v.s, v.v, v.a, v.a_demand))
+            for data, truth in frames:
                 air.append((Item(data, now, truth, v.name), v))
                 self._remember(data)
                 if v.index == 0 and data[0] == T_BEACON:
@@ -315,6 +378,7 @@ class World:
             self._incoming.clear()
 
         # 4. deliver within radio range, 5. receivers process
+        delivered = 0
         for item, src in air:
             for v in vs:
                 if v is src:
@@ -322,8 +386,12 @@ class World:
                 if src is not None and abs(ring_delta(v.s, src.s)) > RADIO_RANGE_M:
                     continue
                 v.receiver.offer(item, now)
+                delivered += src is not None
+        self.frames_delivered += delivered          # vehicle frames heard by another vehicle
         for v in vs:
             v.receiver.process(now, v.module.local_time(now), dt)
+        if self.options.revocation == "staged":
+            self.authority.tick(now)
 
         # 6. sniffer copies of vehicle frames
         if self.udp:
@@ -353,7 +421,7 @@ class World:
 
     # -------------------------------------------------------------- scenarios
     def vehicle(self, n: int) -> Vehicle:
-        return self.vehicles[max(1, min(6, n)) - 1]
+        return self.vehicles[max(1, min(len(self.vehicles), n)) - 1]
 
     def set_defenses(self, preset: str | None = None, layer: str | None = None, on: bool | None = None) -> None:
         with self.lock:
@@ -439,6 +507,9 @@ class World:
         }
         if not harms and revoked_ok:
             result["summary"] += f". Revoked: {', '.join(revoked_ok)}"
+        if w.get("nuisance"):
+            result["summary"] += f". {w['nuisance']} unconfirmed warning(s) shown to drivers, no automatic braking"
+            result["nuisance"] = w["nuisance"]
         self.matrix.setdefault(w["name"], {})[w["label"]] = result
         self.event("result", f"RESULT ({w['label']}): {result['attack']} → {result['summary']}")
 

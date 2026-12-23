@@ -8,6 +8,10 @@ Defence layers, each switchable from the dashboard:
   flood  Cheap checks before expensive crypto, per-sender rate limits,
          safety-critical frames first
 
+Optional designs from trustlayer.options (UNCONFIRMED warnings, GNSS re-fix
+tolerance, holding a new neighbour's hard brakes until its certificate arrives)
+are off unless the world is built with them.
+
 Signature checks are real ECDSA. The receiver's CPU is *modelled*: an embedded
 V2X receiver can only verify so many signatures a second, and the budget below
 makes that limit visible.
@@ -22,8 +26,9 @@ from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 from .crypto import Certificate, hashed_id8, load_public, verify
 from .mbd import Track, consecutive, evidence_for, plausibility, report_body, track_after
-from .message import (BEACON_LEN, BODY_LEN, CERT_FRAME_LEN, T_BEACON, T_CERT, Beacon,
+from .message import (BEACON_LEN, BODY_LEN, CERT_FRAME_LEN, FLAG_UNCONFIRMED, T_BEACON, T_CERT, Beacon,
                       ahead_distance, decode_cert_frame)
+from .options import Options
 
 if TYPE_CHECKING:
     from .authority import Authority
@@ -39,6 +44,10 @@ REACT_RANGE_M = 250.0
 NEW_CERTS_PER_S = 3
 RATE_PER_S, RATE_BURST = 15.0, 20.0
 DISTRUST_S = 10.0
+PENDING_TTL_S = 0.4           # hold-for-cert: how long a new sender's hard brake may wait for its certificate
+PENDING_SENDERS = 16          # hold-for-cert: unknown senders held at once
+PENDING_PER_SENDER = 4
+CERT_BYPASS_PER_S = 6         # hold-for-cert: certificates allowed past the new-certificate limit each second
 
 _verify_cache: dict[tuple[bytes, bytes], bool] = {}
 
@@ -68,8 +77,12 @@ class Receiver:
     def __init__(self, owner, authority: "Authority", defenses: dict,
                  block: Callable[["Receiver", str, Item], None],
                  react: Callable[["Receiver", bytes, Item, float], None],
-                 event: Callable[[str, str], None]):
+                 event: Callable[[str, str], None],
+                 warn: Callable[["Receiver", bytes, Item, float], None] | None = None,
+                 options: Options | None = None):
         self.owner = owner                  # the Vehicle this receiver belongs to
+        self.options = options or Options()
+        self._warn = warn
         self.authority = authority
         self.defenses = defenses
         self._block = block
@@ -84,6 +97,8 @@ class Receiver:
         self._reported: dict[tuple[bytes, str], float] = {}
         self._buckets: dict[bytes, tuple[float, float]] = {}
         self._new_certs: deque[float] = deque()
+        self._pending: dict[bytes, list[Item]] = {}     # hold-for-cert: unknown sender -> its held hard brakes
+        self._bypass: deque[float] = deque()
         self.load = 0.0
         self.backlog = 0
 
@@ -97,6 +112,8 @@ class Receiver:
             if kind == T_BEACON and len(item.data) == BEACON_LEN:
                 digest = item.data[1:9]
                 if digest not in self.certs:
+                    if self.options.unknown_eebl == "hold-for-cert" and item.data[BODY_LEN - 1] & 0x01:
+                        return self._hold(item, digest, now)
                     return self._block(self, "flood:unknown-sender", item)
                 tokens, t0 = self._buckets.get(digest, (RATE_BURST, now))
                 tokens = min(RATE_BURST, tokens + (now - t0) * RATE_PER_S)
@@ -117,8 +134,13 @@ class Receiver:
                     self.queue.append(item)
                 return
             if kind == T_CERT and len(item.data) == CERT_FRAME_LEN:
-                if hashed_id8(item.data[1:]) in self.certs:
+                cert_digest = hashed_id8(item.data[1:])
+                if cert_digest in self.certs:
                     return                               # already known, costs nothing
+                if cert_digest in self._pending and self._may_bypass(now):
+                    self.queue.append(item)              # learn it now, then the hard brakes it was holding
+                    self.queue.extend(self._pending.pop(cert_digest))
+                    return
                 while self._new_certs and now - self._new_certs[0] > 1.0:
                     self._new_certs.popleft()
                 if len(self._new_certs) >= NEW_CERTS_PER_S:
@@ -131,8 +153,36 @@ class Receiver:
             return self._block(self, "queue-overflow", item)
         self.queue.append(item)
 
+    def _hold(self, item: Item, digest: bytes, now: float) -> None:
+        """hold-for-cert: keep a new sender's hard-brake frame briefly instead of dropping it.
+
+        Costs no crypto. Bounded per sender and in total, so junk senders can't fill memory."""
+        held = self._pending.get(digest)
+        if held is None:
+            if len(self._pending) >= PENDING_SENDERS:
+                return self._block(self, "flood:unknown-sender", item)
+            held = self._pending[digest] = []
+        if len(held) >= PENDING_PER_SENDER:
+            return self._block(self, "flood:unknown-sender", item)
+        held.append(item)
+
+    def _may_bypass(self, now: float) -> bool:
+        while self._bypass and now - self._bypass[0] > 1.0:
+            self._bypass.popleft()
+        if len(self._bypass) >= CERT_BYPASS_PER_S:
+            return False
+        self._bypass.append(now)
+        return True
+
+    def _expire_pending(self, now: float) -> None:
+        for digest in [d for d, held in self._pending.items() if now - held[0].t_air > PENDING_TTL_S]:
+            for item in self._pending.pop(digest):
+                self._block(self, "flood:unknown-sender", item)
+
     # ----------------------------------------------------------- processing
     def process(self, now: float, local_now: float, dt: float) -> None:
+        if self._pending:
+            self._expire_pending(now)
         budget = BUDGET_PER_S * dt
         used = 0.0
         sig_on = self.defenses.get("sig")
@@ -197,7 +247,7 @@ class Receiver:
             if self.distrust.get(b.digest, 0.0) > now:
                 self._block(self, "mbd:local-distrust", item)
                 return cost
-            bad = plausibility(prev, b)
+            bad = plausibility(prev, b, self.options)
             if bad:
                 check, detail = bad
                 self.distrust[b.digest] = now + DISTRUST_S
@@ -228,7 +278,11 @@ class Receiver:
             if corroborated:
                 gap = ahead_distance(self.owner.s, b.s)
                 if 1.0 < gap <= REACT_RANGE_M:
-                    self._react(self, b.digest, item, now)
+                    if (b.flags & FLAG_UNCONFIRMED and self.options.guard_mode == "downgrade"
+                            and self._warn is not None):
+                        self._warn(self, b.digest, item, now)     # warn the driver, no automatic braking
+                    else:
+                        self._react(self, b.digest, item, now)
         return cost
 
     def learn_cert(self, cert: Certificate) -> None:

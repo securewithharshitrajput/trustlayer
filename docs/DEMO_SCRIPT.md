@@ -107,8 +107,8 @@ messages, as an unbroken run so nobody can cherry-pick frames. The authority re-
 If the evidence shows no lie, the report is provably false and, after two such reports, the reporter
 is revoked.
 
-**How did you test it?** 466 automated tests across 29 files (unit, scenario, abuse, determinism,
-packet-loss soak, server stress, and red-team tests), run on Python 3.10–3.14; mutation testing
+**How did you test it?** 504 automated tests across 30 files (unit, scenario, abuse, determinism,
+packet-loss soak, server stress, red-team and research tests); the original 466 run on Python 3.10–3.14; mutation testing
 (`tools/mutate.py`) killing 98.3% of mutants in `mbd.py` and `authority.py`; 90.1% line coverage; a
 fuzzer throwing 73,000 malformed inputs at the frame decoders, receiver, authority, and fleet ingest;
 long soak runs with zero false alarms; every attack run live over UDP; and a benchmark. The details

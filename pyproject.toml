@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "trustlayer"
+version = "0.2.0"
+description = "Trust layer for V2X messages and fleet learning: a signature proves who sent a message, TrustLayer checks whether it is true."
+readme = "README.md"
+requires-python = ">=3.10"
+authors = [{ name = "Harshit Rajput" }]
+dependencies = ["cryptography>=42"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Topic :: Security",
+    "Topic :: Scientific/Engineering",
+]
+
+[project.urls]
+Source = "https://github.com/securewithharshitrajput/trustlayer"
+
+[tool.setuptools]
+packages = ["trustlayer"]
